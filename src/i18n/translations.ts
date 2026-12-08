@@ -1,4 +1,4 @@
-import { ExportFormat } from '../types/editor';
+import { ExportFormat, FilterPresetId } from '../types/editor';
 
 export type Locale = 'en' | 'zh-CN' | 'zh-TW' | 'ja';
 
@@ -36,6 +36,10 @@ export interface TranslationDict {
   pickerPasteBtn: string;
 
   // Stage controls
+  undo: string;
+  redo: string;
+  undoAria: string;
+  redoAria: string;
   compare: string;
   resetAll: string;
   closeImageAria: string;
@@ -68,6 +72,8 @@ export interface TranslationDict {
   aspectGroupAria: string;
   aspectFree: string;
   sizeTitle: string;
+  lockAspectAria: string;
+  unlockAspectAria: string;
   widthLabel: string;
   heightLabel: string;
   applyCrop: string;
@@ -84,6 +90,8 @@ export interface TranslationDict {
   zeroAngle: string;
 
   // Filter panel
+  presetsTitle: string;
+  presets: Record<FilterPresetId, string>;
   toneTitle: string;
   colorTitle: string;
   dblClickReset: string;
@@ -170,6 +178,10 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     pickerSelectBtn: 'Choose Photo',
     pickerPasteBtn: 'Paste',
 
+    undo: 'Undo',
+    redo: 'Redo',
+    undoAria: 'Undo (Ctrl+Z)',
+    redoAria: 'Redo (Ctrl+Y)',
     compare: 'Compare',
     resetAll: 'Reset',
     closeImageAria: 'Close current photo',
@@ -201,6 +213,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     aspectGroupAria: 'Crop aspect ratio',
     aspectFree: 'Free',
     sizeTitle: 'Size (px)',
+    lockAspectAria: 'Lock aspect ratio',
+    unlockAspectAria: 'Unlock aspect ratio',
     widthLabel: 'W',
     heightLabel: 'H',
     applyCrop: 'Apply Crop',
@@ -216,6 +230,17 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     straightenLabel: 'Straighten',
     zeroAngle: 'Zero',
 
+    presetsTitle: 'Presets',
+    presets: {
+      none: 'Original',
+      vivid: 'Vivid',
+      cinematic: 'Cinematic',
+      warmFilm: 'Warm Film',
+      fresh: 'Fresh',
+      mono: 'Mono',
+      noir: 'Noir',
+      vintage: 'Vintage',
+    },
     toneTitle: 'Light',
     colorTitle: 'Color',
     dblClickReset: 'Double-click to reset',
@@ -304,6 +329,10 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     pickerSelectBtn: '选择照片',
     pickerPasteBtn: '粘贴',
 
+    undo: '撤销',
+    redo: '重做',
+    undoAria: '撤销 (Ctrl+Z)',
+    redoAria: '重做 (Ctrl+Y)',
     compare: '对比',
     resetAll: '还原',
     closeImageAria: '关闭当前照片',
@@ -335,6 +364,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     aspectGroupAria: '裁剪比例',
     aspectFree: '自由',
     sizeTitle: '尺寸 (px)',
+    lockAspectAria: '锁定宽高比例',
+    unlockAspectAria: '解除比例锁定',
     widthLabel: '宽',
     heightLabel: '高',
     applyCrop: '应用裁剪',
@@ -350,6 +381,17 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     straightenLabel: '微调角度',
     zeroAngle: '归零',
 
+    presetsTitle: '滤镜预设',
+    presets: {
+      none: '原图',
+      vivid: '鲜明',
+      cinematic: '电影感',
+      warmFilm: '暖色胶片',
+      fresh: '通透',
+      mono: '黑白',
+      noir: '暗调',
+      vintage: '复古',
+    },
     toneTitle: '光影',
     colorTitle: '色彩',
     dblClickReset: '双击归零',
@@ -438,6 +480,10 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     pickerSelectBtn: '選擇相片',
     pickerPasteBtn: '貼上',
 
+    undo: '復原',
+    redo: '重做',
+    undoAria: '復原 (Ctrl+Z)',
+    redoAria: '重做 (Ctrl+Y)',
     compare: '對比',
     resetAll: '還原',
     closeImageAria: '關閉目前相片',
@@ -469,6 +515,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     aspectGroupAria: '裁切比例',
     aspectFree: '自由',
     sizeTitle: '尺寸 (px)',
+    lockAspectAria: '鎖定長寬比例',
+    unlockAspectAria: '解除比例鎖定',
     widthLabel: '寬',
     heightLabel: '高',
     applyCrop: '套用裁切',
@@ -484,6 +532,17 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     straightenLabel: '微調角度',
     zeroAngle: '歸零',
 
+    presetsTitle: '濾鏡預設',
+    presets: {
+      none: '原圖',
+      vivid: '鮮明',
+      cinematic: '電影感',
+      warmFilm: '暖色底片',
+      fresh: '通透',
+      mono: '黑白',
+      noir: '暗調',
+      vintage: '復古',
+    },
     toneTitle: '光影',
     colorTitle: '色彩',
     dblClickReset: '雙擊歸零',
@@ -572,6 +631,10 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     pickerSelectBtn: '写真を選択',
     pickerPasteBtn: '貼り付け',
 
+    undo: '元に戻す',
+    redo: 'やり直す',
+    undoAria: '元に戻す (Ctrl+Z)',
+    redoAria: 'やり直す (Ctrl+Y)',
     compare: '比較',
     resetAll: '元に戻す',
     closeImageAria: '写真を閉じる',
@@ -603,6 +666,8 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     aspectGroupAria: '切り抜き比率',
     aspectFree: '自由',
     sizeTitle: 'サイズ (px)',
+    lockAspectAria: '縦横比をロック',
+    unlockAspectAria: '縦横比ロック解除',
     widthLabel: '幅',
     heightLabel: '高さ',
     applyCrop: '適用',
@@ -618,6 +683,17 @@ export const TRANSLATIONS: Record<Locale, TranslationDict> = {
     straightenLabel: '傾き補正',
     zeroAngle: '0°に戻す',
 
+    presetsTitle: 'プリセット',
+    presets: {
+      none: 'オリジナル',
+      vivid: '鮮やか',
+      cinematic: 'シネマ',
+      warmFilm: '暖色フィルム',
+      fresh: '爽やか',
+      mono: 'モノクロ',
+      noir: 'ノワール',
+      vintage: 'ビンテージ',
+    },
     toneTitle: '光・階調',
     colorTitle: 'カラー',
     dblClickReset: 'ダブルクリックで初期化',

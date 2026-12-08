@@ -6,7 +6,9 @@ import {
   Hand,
   Loader2,
   Maximize2,
+  Redo2,
   RotateCcw,
+  Undo2,
   Upload,
   X,
   ZoomIn,
@@ -23,6 +25,7 @@ import {
 import {
   clamp,
   clampZoom,
+  computeCursorZoomPan,
   computeFitZoom,
   getOrientedDimensions,
   isDefaultAdjustments,
@@ -60,6 +63,10 @@ interface CanvasStageProps {
   onPasteFromClipboard: () => void;
   onClearImage: () => void;
   onResetAll: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 const HANDLES: { id: ResizeHandle; cursor: string; posClass: string }[] = [
@@ -72,6 +79,17 @@ const HANDLES: { id: ResizeHandle; cursor: string; posClass: string }[] = [
   { id: 'sw', cursor: 'cursor-nesw-resize', posClass: '-bottom-1.5 -left-1.5' },
   { id: 'w', cursor: 'cursor-ew-resize', posClass: 'top-1/2 -left-1.5 -translate-y-1/2' },
 ];
+
+function isInputTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
 
 export const CanvasStage: React.FC<CanvasStageProps> = ({
   sourceImg,
@@ -98,6 +116,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onPasteFromClipboard,
   onClearImage,
   onResetAll,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
 }) => {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -106,11 +128,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [panMode, setPanMode] = useState(false);
+  const [isSpacePanning, setIsSpacePanning] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [compareSplit, setCompareSplit] = useState<number | null>(null);
   const [compressedImgEl, setCompressedImgEl] = useState<HTMLImageElement | null>(null);
 
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const panRef = useRef(pan);
+  panRef.current = pan;
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
+
   const isCropMode = activeTab === WorkspaceTab.Crop;
+  const isComparing = !isCropMode && compareSplit !== null;
+  const effectivePanMode = panMode || isSpacePanning;
 
   // Load compressed preview image element when in Compress tab & toggle active
   useEffect(() => {
@@ -179,11 +211,100 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return () => observer.disconnect();
   }, [fitToViewport]);
 
-  // Render processed canvas & original comparison canvas
+  // Cursor-centered non-passive wheel zoom
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !sourceImg) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const oldZoom = zoomRef.current;
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      const nextZoom = clampZoom(oldZoom * factor);
+      if (nextZoom === oldZoom) return;
+
+      const rect = container.getBoundingClientRect();
+      const cursorOffsetX = e.clientX - (rect.left + rect.width / 2);
+      const cursorOffsetY = e.clientY - (rect.top + rect.height / 2);
+
+      const nextPan = computeCursorZoomPan(
+        panRef.current,
+        oldZoom,
+        nextZoom,
+        cursorOffsetX,
+        cursorOffsetY
+      );
+      onZoomChangeRef.current(nextZoom);
+      setPan(nextPan);
+    };
+
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    return () => container.removeEventListener('wheel', handleWheel);
+  }, [sourceImg]);
+
+  // Space-to-pan and zoom keyboard shortcuts
+  useEffect(() => {
+    if (!sourceImg) {
+      setIsSpacePanning(false);
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isInputTarget(e.target)) return;
+
+      if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setIsSpacePanning(true);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key === '0') {
+          e.preventDefault();
+          fitToViewport();
+          return;
+        }
+        if (e.key === '1') {
+          e.preventDefault();
+          onZoomChangeRef.current(1);
+          setPan({ x: 0, y: 0 });
+          return;
+        }
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          onZoomChangeRef.current(stepZoom(zoomRef.current, 'in'));
+        } else if (e.key === '-') {
+          e.preventDefault();
+          onZoomChangeRef.current(stepZoom(zoomRef.current, 'out'));
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setIsSpacePanning(false);
+      }
+    };
+
+    const onBlur = () => setIsSpacePanning(false);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [sourceImg, fitToViewport]);
+
+  // Effect 1: Render main edited canvas (never triggered by compareSplit drag)
   useEffect(() => {
     if (!sourceImg || !editedCanvasRef.current) return;
 
-    // Cap preview backing buffer to max 2048px on longest side for crisp 60fps interaction
     const maxBufferDim = 2048;
     const downscale = Math.min(1, maxBufferDim / Math.max(contentSize.width, contentSize.height));
     const renderW = Math.max(1, Math.round(contentSize.width * downscale));
@@ -191,7 +312,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     const activeRect = isCropMode ? { x: 0, y: 0, width: 1, height: 1 } : committedCrop;
 
-    // Draw main edited canvas (or compressed preview if active in Compress tab)
     const dstCanvas = editedCanvasRef.current;
     dstCanvas.width = renderW;
     dstCanvas.height = renderH;
@@ -217,27 +337,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       dstCtx.clearRect(0, 0, renderW, renderH);
       dstCtx.drawImage(processed, 0, 0);
     }
-
-    // Draw original unfiltered canvas when split compare is enabled
-    if (compareSplit !== null && originalCanvasRef.current && !isCropMode) {
-      const origCanvas = originalCanvasRef.current;
-      origCanvas.width = renderW;
-      origCanvas.height = renderH;
-      const origCtx = origCanvas.getContext('2d');
-      if (origCtx) {
-        const cleanOriginal = renderProcessedCanvas(
-          sourceImg,
-          transform,
-          activeRect,
-          adjustments,
-          renderW,
-          renderH,
-          { skipFilters: true }
-        );
-        origCtx.clearRect(0, 0, renderW, renderH);
-        origCtx.drawImage(cleanOriginal, 0, 0);
-      }
-    }
   }, [
     sourceImg,
     transform,
@@ -246,25 +345,45 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     isCropMode,
     contentSize.width,
     contentSize.height,
-    compareSplit,
     activeTab,
     showCompressedPreview,
     compressedImgEl,
   ]);
 
-  // Mouse wheel zoom handler
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!sourceImg) return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    onZoomChange(clampZoom(zoom * factor));
-  };
+  // Effect 2: Render original unfiltered comparison canvas ONLY when compare mode turns on or geometry changes
+  useEffect(() => {
+    if (!sourceImg || !isComparing || !originalCanvasRef.current) return;
 
-  // Panning drag handler on stage background or when panMode is enabled
+    const maxBufferDim = 2048;
+    const downscale = Math.min(1, maxBufferDim / Math.max(contentSize.width, contentSize.height));
+    const renderW = Math.max(1, Math.round(contentSize.width * downscale));
+    const renderH = Math.max(1, Math.round(contentSize.height * downscale));
+
+    const origCanvas = originalCanvasRef.current;
+    origCanvas.width = renderW;
+    origCanvas.height = renderH;
+    const origCtx = origCanvas.getContext('2d');
+    if (origCtx) {
+      const cleanOriginal = renderProcessedCanvas(
+        sourceImg,
+        transform,
+        committedCrop,
+        adjustments,
+        renderW,
+        renderH,
+        { skipFilters: true }
+      );
+      origCtx.clearRect(0, 0, renderW, renderH);
+      origCtx.drawImage(cleanOriginal, 0, 0);
+    }
+    // Intentionally omit `adjustments` and `compareSplit` so filter tweaks and divider drags don't redraw original
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceImg, transform, committedCrop, isCropMode, contentSize.width, contentSize.height, isComparing]);
+
+  // Panning drag handler on stage background or when panMode/Space is active
   const startStagePan = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!sourceImg) return;
-    // Only pan if clicking stage backdrop or panMode is active
-    if (!panMode && e.target !== e.currentTarget) return;
+    if (!effectivePanMode && e.target !== e.currentTarget) return;
 
     e.preventDefault();
     const startX = e.clientX;
@@ -290,7 +409,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     e: React.PointerEvent,
     mode: 'move' | ResizeHandle
   ) => {
-    if (!isCropMode || panMode) return;
+    if (!isCropMode || effectivePanMode) return;
     e.stopPropagation();
     e.preventDefault();
 
@@ -447,7 +566,32 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {sourceImg && (
+            <div className="inline-flex items-center gap-0.5 mr-0.5">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                aria-label={t.undoAria}
+                title={t.undoAria}
+                className="p-1.5 rounded-md text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/80 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                aria-label={t.redoAria}
+                title={t.redoAria}
+                className="p-1.5 rounded-md text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/80 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           {!isCropMode && sourceImg && (
             <button
               type="button"
@@ -492,10 +636,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {/* Main interactive viewport */}
       <div
         ref={containerRef}
-        onWheel={handleWheel}
         onPointerDown={startStagePan}
         className={`relative flex-1 flex items-center justify-center overflow-hidden p-4 sm:p-6 ${
-          panMode && sourceImg ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+          effectivePanMode && sourceImg ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
         }`}
       >
         {!sourceImg ? (
@@ -607,7 +750,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                     height: `${draftCrop.height * 100}%`,
                   }}
                   className={`absolute border-2 border-amber-400 shadow-[0_0_0_1px_rgba(0,0,0,0.65)] ${
-                    panMode ? 'pointer-events-none' : 'cursor-move'
+                    effectivePanMode ? 'pointer-events-none' : 'cursor-move'
                   }`}
                 >
                   {/* Rule of thirds hairlines (controlled by Settings) */}
@@ -634,7 +777,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                   </div>
 
                   {/* 8 Resize Handles */}
-                  {!panMode &&
+                  {!effectivePanMode &&
                     HANDLES.map((h) => (
                       <button
                         key={h.id}
@@ -666,11 +809,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <button
               type="button"
               onClick={() => setPanMode((v) => !v)}
-              aria-pressed={panMode}
+              aria-pressed={effectivePanMode}
               aria-label={t.panModeAria}
               title={t.panModeTitle}
               className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                panMode
+                effectivePanMode
                   ? 'bg-amber-400 text-zinc-950 font-semibold'
                   : 'text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800'
               }`}

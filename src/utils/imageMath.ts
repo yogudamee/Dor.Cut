@@ -136,6 +136,66 @@ export function clampCropRect(rect: CropRect): CropRect {
 }
 
 /**
+ * Transforms a normalized crop rectangle when the image rotates 90° CW or CCW.
+ */
+export function rotateCropRect(rect: CropRect, dir: 'cw' | 'ccw'): CropRect {
+  const safe = clampCropRect(rect);
+  if (dir === 'cw') {
+    return clampCropRect({
+      x: 1 - (safe.y + safe.height),
+      y: safe.x,
+      width: safe.height,
+      height: safe.width,
+    });
+  }
+  return clampCropRect({
+    x: safe.y,
+    y: 1 - (safe.x + safe.width),
+    width: safe.height,
+    height: safe.width,
+  });
+}
+
+/**
+ * Mirrors a normalized crop rectangle horizontally ('x') or vertically ('y').
+ */
+export function flipCropRect(rect: CropRect, axis: 'x' | 'y'): CropRect {
+  const safe = clampCropRect(rect);
+  if (axis === 'x') {
+    return clampCropRect({
+      ...safe,
+      x: 1 - (safe.x + safe.width),
+    });
+  }
+  return clampCropRect({
+    ...safe,
+    y: 1 - (safe.y + safe.height),
+  });
+}
+
+/**
+ * Updates aspect ratio preset when rotating by 90 degrees so landscape/portrait pairs swap cleanly.
+ */
+export function rotateAspectPreset(preset: AspectPresetId): AspectPresetId {
+  switch (preset) {
+    case '16:9':
+      return '9:16';
+    case '9:16':
+      return '16:9';
+    case '4:3':
+      return '3:4';
+    case '3:4':
+      return '4:3';
+    case '1:1':
+      return '1:1';
+    case '3:2':
+    case 'free':
+    default:
+      return 'free';
+  }
+}
+
+/**
  * Computes a centered crop rectangle matching targetAspect (width / height in pixels)
  * inside an oriented image of (imageWidth x imageHeight).
  */
@@ -151,23 +211,19 @@ export function createAspectCropRect(
   }
 
   const imageAspect = imageWidth / imageHeight;
-  // Normalized width / height ratio needed so pixel (w * imageWidth) / (h * imageHeight) === targetAspect
   const normalizedRatio = targetAspect / imageAspect;
 
   let width = 1;
   let height = 1;
 
   if (normalizedRatio >= 1) {
-    // Target is wider than image aspect -> full width, fractional height
     width = 1;
     height = 1 / normalizedRatio;
   } else {
-    // Target is taller than image aspect -> full height, fractional width
     height = 1;
     width = normalizedRatio;
   }
 
-  // Scale slightly to 90% if currentRect was full frame so handles are clearly visible, or fit centered
   const centerX = currentRect ? currentRect.x + currentRect.width / 2 : 0.5;
   const centerY = currentRect ? currentRect.y + currentRect.height / 2 : 0.5;
 
@@ -188,6 +244,76 @@ export function moveCropRect(rect: CropRect, dx: number, dy: number): CropRect {
     y: rect.y + dy,
     width: rect.width,
     height: rect.height,
+  });
+}
+
+/**
+ * Resizes a crop rectangle via pixel width or height input, optionally preserving lockedPixelRatio (W/H).
+ */
+export function resizeCropRectByPixels(
+  rect: CropRect,
+  orientedW: number,
+  orientedH: number,
+  axis: 'width' | 'height',
+  targetPx: number,
+  lockedPixelRatio: number | null,
+  minCropPx = 8
+): CropRect {
+  if (orientedW <= 0 || orientedH <= 0) return clampCropRect(rect);
+
+  const safeMinW = Math.min(minCropPx, orientedW);
+  const safeMinH = Math.min(minCropPx, orientedH);
+
+  let nextWpx = rect.width * orientedW;
+  let nextHpx = rect.height * orientedH;
+
+  if (lockedPixelRatio && lockedPixelRatio > 0) {
+    if (axis === 'width') {
+      nextWpx = clamp(targetPx, safeMinW, orientedW);
+      nextHpx = nextWpx / lockedPixelRatio;
+      if (nextHpx > orientedH) {
+        nextHpx = orientedH;
+        nextWpx = nextHpx * lockedPixelRatio;
+      } else if (nextHpx < safeMinH) {
+        nextHpx = safeMinH;
+        nextWpx = nextHpx * lockedPixelRatio;
+      }
+      if (nextWpx > orientedW) {
+        nextWpx = orientedW;
+        nextHpx = nextWpx / lockedPixelRatio;
+      }
+    } else {
+      nextHpx = clamp(targetPx, safeMinH, orientedH);
+      nextWpx = nextHpx * lockedPixelRatio;
+      if (nextWpx > orientedW) {
+        nextWpx = orientedW;
+        nextHpx = nextWpx / lockedPixelRatio;
+      } else if (nextWpx < safeMinW) {
+        nextWpx = safeMinW;
+        nextHpx = nextWpx / lockedPixelRatio;
+      }
+      if (nextHpx > orientedH) {
+        nextHpx = orientedH;
+        nextWpx = nextHpx * lockedPixelRatio;
+      }
+    }
+  } else if (axis === 'width') {
+    nextWpx = clamp(targetPx, safeMinW, orientedW);
+  } else {
+    nextHpx = clamp(targetPx, safeMinH, orientedH);
+  }
+
+  const nextWidthNorm = clamp(nextWpx / orientedW, MIN_CROP_SIZE, 1);
+  const nextHeightNorm = clamp(nextHpx / orientedH, MIN_CROP_SIZE, 1);
+
+  const centerX = rect.x + rect.width / 2;
+  const centerY = rect.y + rect.height / 2;
+
+  return clampCropRect({
+    x: lockedPixelRatio ? centerX - nextWidthNorm / 2 : rect.x,
+    y: lockedPixelRatio ? centerY - nextHeightNorm / 2 : rect.y,
+    width: nextWidthNorm,
+    height: nextHeightNorm,
   });
 }
 
@@ -244,7 +370,6 @@ export function resizeCropRectFromHandle(
       }
     }
 
-    // If aspect-locked rect exceeds [0, 1] bounds, scale down proportionally
     if (width > 1) {
       width = 1;
       height = width / normalizedRatio;
@@ -292,6 +417,25 @@ export function stepZoom(currentZoom: number, direction: 'in' | 'out'): number {
   }
   const prev = [...steps].reverse().find((s) => s < currentZoom - 0.02);
   return prev ?? MIN_ZOOM;
+}
+
+/**
+ * Adjusts pan offset during wheel zoom so the canvas point beneath the cursor remains stationary.
+ * cursorOffsetX / cursorOffsetY are relative to the viewport center.
+ */
+export function computeCursorZoomPan(
+  pan: { x: number; y: number },
+  oldZoom: number,
+  newZoom: number,
+  cursorOffsetX: number,
+  cursorOffsetY: number
+): { x: number; y: number } {
+  if (oldZoom <= 0 || newZoom === oldZoom) return pan;
+  const scale = newZoom / oldZoom;
+  return {
+    x: cursorOffsetX - (cursorOffsetX - pan.x) * scale,
+    y: cursorOffsetY - (cursorOffsetY - pan.y) * scale,
+  };
 }
 
 export function computeFitZoom(
@@ -361,13 +505,13 @@ export function isDefaultAdjustments(adj: FilterAdjustments): boolean {
 
 /**
  * Builds standard CSS/Canvas2D filter string for hardware-accelerated adjustments.
+ * Note: Exposure is handled separately via a non-linear linear-light LUT for highlight roll-off.
  */
 export function buildCssFilterString(adj: FilterAdjustments): string {
-  const effectiveBrightness = Math.max(10, Math.round(adj.brightness * (1 + adj.exposure / 100)));
   const parts: string[] = [];
 
-  if (effectiveBrightness !== 100) {
-    parts.push(`brightness(${effectiveBrightness}%)`);
+  if (adj.brightness !== 100) {
+    parts.push(`brightness(${adj.brightness}%)`);
   }
   if (adj.contrast !== 100) {
     parts.push(`contrast(${adj.contrast}%)`);
@@ -389,7 +533,32 @@ export function buildCssFilterString(adj: FilterAdjustments): string {
 }
 
 /**
- * Applies pixel-level temperature, tint, and 3x3 sharpening kernel in-place on RGBA buffer.
+ * Builds a 256-entry photographic exposure LUT in linear light with smooth highlight roll-off.
+ */
+export function buildExposureLut(exposure: number): Uint8Array {
+  const lut = new Uint8Array(256);
+  if (exposure === 0) {
+    for (let i = 0; i < 256; i++) lut[i] = i;
+    return lut;
+  }
+
+  const ev = clamp(exposure, -40, 40) / 25;
+  const gain = Math.pow(2, ev);
+
+  for (let i = 0; i < 256; i++) {
+    const lin = Math.pow(i / 255, 2.2);
+    const scaled = lin * gain;
+    const mapped =
+      ev > 0 && scaled > 0.75
+        ? 0.75 + 0.25 * Math.tanh((scaled - 0.75) / 0.5)
+        : clamp(scaled, 0, 1);
+    lut[i] = clamp(Math.round(Math.pow(clamp(mapped, 0, 1), 1 / 2.2) * 255), 0, 255);
+  }
+  return lut;
+}
+
+/**
+ * Applies pixel-level exposure LUT, color temperature, tint, and 3x3 sharpening kernel in-place on RGBA buffer.
  * Separated as pure typed-array math so unit tests can verify without DOM.
  */
 export function applyPixelColorAndSharpen(
@@ -398,8 +567,18 @@ export function applyPixelColorAndSharpen(
   height: number,
   temperature: number,
   tint: number,
-  sharpen: number
+  sharpen: number,
+  exposure = 0
 ): void {
+  if (exposure !== 0) {
+    const lut = buildExposureLut(exposure);
+    for (let i = 0; i < pixels.length; i += 4) {
+      pixels[i] = lut[pixels[i]];
+      pixels[i + 1] = lut[pixels[i + 1]];
+      pixels[i + 2] = lut[pixels[i + 2]];
+    }
+  }
+
   const hasColorShift = temperature !== 0 || tint !== 0;
   if (hasColorShift) {
     // Warm (+temperature) boosts R and reduces B; Magenta (+tint) boosts R/B and reduces G
@@ -415,7 +594,7 @@ export function applyPixelColorAndSharpen(
   }
 
   if (sharpen > 0 && width >= 3 && height >= 3) {
-    const amount = clamp(sharpen, 0, 100) / 100 * 0.85;
+    const amount = (clamp(sharpen, 0, 100) / 100) * 0.85;
     const src = new Uint8ClampedArray(pixels);
     const rowStride = width * 4;
 
@@ -463,18 +642,25 @@ export async function findOptimalQualityForTargetBytes<T extends { byteSize: num
   encodeAtQuality: (quality: number) => Promise<T>,
   minQuality = 8,
   maxQuality = 96,
-  maxIterations = 6
+  maxIterations = 6,
+  signal?: AbortSignal
 ): Promise<{ quality: number; result: T }> {
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+  };
+
   let low = clamp(Math.round(minQuality), 1, 100);
   let high = clamp(Math.round(maxQuality), low, 100);
 
-  // Quick check at high quality first: if already under target, no degradation needed!
+  throwIfAborted();
   const highRes = await encodeAtQuality(high);
   if (highRes.byteSize <= targetBytes) {
     return { quality: high, result: highRes };
   }
 
-  // Check minimum quality bound
+  throwIfAborted();
   const lowRes = await encodeAtQuality(low);
   if (lowRes.byteSize > targetBytes) {
     return { quality: low, result: lowRes };
@@ -484,6 +670,7 @@ export async function findOptimalQualityForTargetBytes<T extends { byteSize: num
   let bestResult = lowRes;
 
   for (let iter = 0; iter < maxIterations && low <= high; iter++) {
+    throwIfAborted();
     const mid = Math.floor((low + high) / 2);
     if (mid === bestQuality || mid === high) break;
 

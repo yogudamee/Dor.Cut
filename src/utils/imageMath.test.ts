@@ -4,21 +4,28 @@ import {
   DEFAULT_ADJUSTMENTS,
   applyPixelColorAndSharpen,
   buildCssFilterString,
+  buildExposureLut,
   clampCropRect,
+  computeCursorZoomPan,
   computeExportDimensions,
   computeFitZoom,
   computeSavingsPercent,
   createAspectCropRect,
   findOptimalQualityForTargetBytes,
+  flipCropRect,
   formatBytes,
   getOrientedDimensions,
   moveCropRect,
+  resizeCropRectByPixels,
   resizeCropRectFromHandle,
   resolveNumericDraftCommit,
+  rotateAspectPreset,
+  rotateCropRect,
   sanitizeNumericDraft,
   stepZoom,
   tryParseInRangeDraft,
 } from './imageMath';
+import { buildPresetAdjustments, findMatchingPresetId } from './filterPresets';
 import { encodeRgbaToBmpBytes } from './bmpEncoder';
 
 test('getOrientedDimensions swaps width and height on 90 and 270 degree rotations', () => {
@@ -161,4 +168,106 @@ test('clampCropRect preserves exact small pixel crops below 5% (no longer snappi
   const targetPx = 40; // < 83px (5% of 1660)
   const clamped = clampCropRect({ x: 0, y: 0, width: targetPx / imageWidth, height: 0.5 });
   assert.equal(Math.round(clamped.width * imageWidth), 40);
+});
+
+test('rotateCropRect, flipCropRect, and rotateAspectPreset preserve crop geometry across transforms', () => {
+  const topLeft = { x: 0.1, y: 0.2, width: 0.3, height: 0.25 };
+  const cw1 = rotateCropRect(topLeft, 'cw');
+  assert.ok(Math.abs(cw1.x - (1 - 0.45)) < 1e-6);
+  assert.ok(Math.abs(cw1.y - 0.1) < 1e-6);
+  assert.ok(Math.abs(cw1.width - 0.25) < 1e-6);
+  assert.ok(Math.abs(cw1.height - 0.3) < 1e-6);
+
+  // CW then CCW returns original rect
+  const back = rotateCropRect(cw1, 'ccw');
+  assert.ok(Math.abs(back.x - topLeft.x) < 1e-6);
+  assert.ok(Math.abs(back.y - topLeft.y) < 1e-6);
+  assert.ok(Math.abs(back.width - topLeft.width) < 1e-6);
+  assert.ok(Math.abs(back.height - topLeft.height) < 1e-6);
+
+  // 4x CW rotation returns original rect
+  let r = topLeft;
+  for (let i = 0; i < 4; i++) r = rotateCropRect(r, 'cw');
+  assert.ok(Math.abs(r.x - topLeft.x) < 1e-6);
+  assert.ok(Math.abs(r.y - topLeft.y) < 1e-6);
+
+  // Flip X / Y mirrors coordinates
+  const fx = flipCropRect(topLeft, 'x');
+  assert.ok(Math.abs(fx.x - 0.6) < 1e-6);
+  assert.equal(fx.y, topLeft.y);
+  const fy = flipCropRect(topLeft, 'y');
+  assert.ok(Math.abs(fy.y - 0.55) < 1e-6);
+
+  assert.equal(rotateAspectPreset('16:9'), '9:16');
+  assert.equal(rotateAspectPreset('4:3'), '3:4');
+  assert.equal(rotateAspectPreset('1:1'), '1:1');
+});
+
+test('resizeCropRectByPixels supports unlocked and aspect-locked pixel sizing', () => {
+  const start = createAspectCropRect('16:9', 1920, 1080);
+  const locked = resizeCropRectByPixels(start, 1920, 1080, 'width', 960, 16 / 9, 8);
+  assert.equal(Math.round(locked.width * 1920), 960);
+  assert.equal(Math.round(locked.height * 1080), 540);
+
+  // Clamps gracefully if derived companion height exceeds image height
+  const bounded = resizeCropRectByPixels(start, 1000, 500, 'width', 1000, 1, 8);
+  assert.equal(Math.round(bounded.width * 1000), 500);
+  assert.equal(Math.round(bounded.height * 500), 500);
+
+  const unlocked = resizeCropRectByPixels(start, 1920, 1080, 'width', 640, null, 8);
+  assert.equal(Math.round(unlocked.width * 1920), 640);
+  assert.equal(Math.round(unlocked.height * 1080), 1080);
+});
+
+test('computeCursorZoomPan keeps cursor-anchored point stationary across zoom levels', () => {
+  const unchanged = computeCursorZoomPan({ x: 20, y: -10 }, 1, 2, 0, 0);
+  assert.deepEqual(unchanged, { x: 40, y: -20 });
+
+  // Point under cursor (cursorOffset = 100, 50) at oldZoom=1 with pan=(0,0) has world coord (100, 50).
+  // After zooming to 2x, pan becomes (-100, -50), so screen coord = pan + world*2 = (-100 + 200, -50 + 100) = (100, 50).
+  const anchored = computeCursorZoomPan({ x: 0, y: 0 }, 1, 2, 100, 50);
+  assert.deepEqual(anchored, { x: -100, y: -50 });
+});
+
+test('buildExposureLut and applyPixelColorAndSharpen apply non-linear exposure cleanly', () => {
+  const cssOnlyExposure = buildCssFilterString({ ...DEFAULT_ADJUSTMENTS, exposure: 20 });
+  assert.equal(cssOnlyExposure, 'none');
+
+  const brightLut = buildExposureLut(25);
+  assert.equal(brightLut[0], 0);
+  assert.ok(brightLut[128] > 128, 'Positive EV lifts midtones');
+  assert.ok(brightLut[255] <= 255);
+
+  const darkLut = buildExposureLut(-25);
+  assert.equal(darkLut[0], 0);
+  assert.ok(darkLut[128] < 128, 'Negative EV darkens midtones');
+
+  const pixels = new Uint8ClampedArray([128, 128, 128, 255]);
+  applyPixelColorAndSharpen(pixels, 1, 1, 0, 0, 0, 20);
+  assert.ok(pixels[0] > 128);
+  assert.equal(pixels[3], 255);
+});
+
+test('filter presets build valid FilterAdjustments and detect exact preset matches', () => {
+  const mono = buildPresetAdjustments('mono');
+  assert.equal(mono.saturation, 0);
+  assert.equal(findMatchingPresetId(mono), 'mono');
+  assert.equal(findMatchingPresetId(DEFAULT_ADJUSTMENTS), 'none');
+  assert.equal(findMatchingPresetId({ ...mono, contrast: 99 }), null);
+});
+
+test('findOptimalQualityForTargetBytes aborts immediately when signal is aborted', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    findOptimalQualityForTargetBytes(
+      50000,
+      async (q) => ({ q, byteSize: q * 1000 }),
+      5,
+      96,
+      6,
+      controller.signal
+    ),
+    { name: 'AbortError' }
+  );
 });

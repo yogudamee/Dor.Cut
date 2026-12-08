@@ -18,6 +18,10 @@ import {
 } from './imageMath';
 
 const formatSupportCache = new Map<ExportFormat, boolean>();
+const orientedCanvasCache = new WeakMap<
+  HTMLImageElement,
+  { key: string; canvas: HTMLCanvasElement }
+>();
 
 export function isFormatSupportedInBrowser(format: ExportFormat): boolean {
   if (format === ExportFormat.PNG || format === ExportFormat.JPEG || format === ExportFormat.BMP) {
@@ -57,11 +61,18 @@ function parseHexColorToRgb(hex: string): [number, number, number] {
 /**
  * Renders the source HTMLImageElement onto an intermediate oriented canvas
  * applying 90-degree rotation quadrants, fine straighten angle, and H/V flips.
+ * Results are cached per source image and transform key.
  */
 export function renderOrientedSourceCanvas(
   sourceImg: HTMLImageElement,
   transform: TransformState
 ): HTMLCanvasElement {
+  const key = `${transform.rotationQuadrant}|${transform.straightenDeg}|${transform.flipX ? 1 : 0}|${transform.flipY ? 1 : 0}`;
+  const cached = orientedCanvasCache.get(sourceImg);
+  if (cached && cached.key === key) {
+    return cached.canvas;
+  }
+
   const nw = sourceImg.naturalWidth || sourceImg.width;
   const nh = sourceImg.naturalHeight || sourceImg.height;
   const oriented = getOrientedDimensions(nw, nh, transform.rotationQuadrant);
@@ -78,11 +89,9 @@ export function renderOrientedSourceCanvas(
   ctx.save();
   ctx.translate(oriented.width / 2, oriented.height / 2);
 
-  // Apply 90-degree quadrant rotation + fine straighten angle
   const totalRad = ((transform.rotationQuadrant + transform.straightenDeg) * Math.PI) / 180;
   ctx.rotate(totalRad);
 
-  // Auto-zoom slightly when straightenDeg != 0 so corners don't expose blank triangles
   if (Math.abs(transform.straightenDeg) > 0.05) {
     const absRad = (Math.abs(transform.straightenDeg) * Math.PI) / 180;
     const aspect = nw / nh;
@@ -98,6 +107,7 @@ export function renderOrientedSourceCanvas(
   ctx.drawImage(sourceImg, -nw / 2, -nh / 2, nw, nh);
   ctx.restore();
 
+  orientedCanvasCache.set(sourceImg, { key, canvas });
   return canvas;
 }
 
@@ -152,8 +162,8 @@ export function renderProcessedCanvas(
   ctx.filter = 'none';
 
   if (!options?.skipFilters) {
-    // Apply pixel-level Color Temperature, Tint, and Sharpening
     if (
+      adjustments.exposure !== 0 ||
       adjustments.temperature !== 0 ||
       adjustments.tint !== 0 ||
       adjustments.sharpen > 0
@@ -165,12 +175,12 @@ export function renderProcessedCanvas(
         outH,
         adjustments.temperature,
         adjustments.tint,
-        adjustments.sharpen
+        adjustments.sharpen,
+        adjustments.exposure
       );
       ctx.putImageData(imageData, 0, 0);
     }
 
-    // Apply smooth optical Vignette overlay
     if (adjustments.vignette > 0) {
       const strength = clamp(adjustments.vignette, 0, 100) / 100;
       const cx = outW / 2;
@@ -224,7 +234,6 @@ function encodeCanvasToBlob(
     return Promise.resolve({ blob, actualMimeType: ExportFormat.BMP });
   }
 
-  // Fallback gracefully to WebP if AVIF encoding isn't supported in current browser build
   const targetMime =
     format === ExportFormat.AVIF && !isFormatSupportedInBrowser(ExportFormat.AVIF)
       ? ExportFormat.WebP
@@ -254,8 +263,13 @@ export async function generateCompressedOutput(
   transform: TransformState,
   committedCrop: CropRect,
   adjustments: FilterAdjustments,
-  exportSettings: ExportSettings
+  exportSettings: ExportSettings,
+  signal?: AbortSignal
 ): Promise<CompressionResult> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   const t0 = performance.now();
   const nw = sourceImg.naturalWidth || sourceImg.width;
   const nh = sourceImg.naturalHeight || sourceImg.height;
@@ -283,6 +297,10 @@ export async function generateCompressedOutput(
     }
   );
 
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   const supportsLossyQuality =
     exportSettings.format === ExportFormat.WebP ||
     exportSettings.format === ExportFormat.JPEG ||
@@ -306,7 +324,8 @@ export async function generateCompressedOutput(
       },
       5,
       96,
-      6
+      6,
+      signal
     );
     effectiveQuality = solved.quality;
     encoded = { blob: solved.result.blob, actualMimeType: solved.result.actualMimeType };
@@ -317,6 +336,10 @@ export async function generateCompressedOutput(
       effectiveQuality / 100,
       exportSettings.backgroundFill
     );
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
   }
 
   const previewUrl = URL.createObjectURL(encoded.blob);

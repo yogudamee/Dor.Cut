@@ -1,13 +1,18 @@
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { FilterAdjustments } from '../types/editor';
+import {
+  FILTER_PRESETS,
+  buildPresetAdjustments,
+  findMatchingPresetId,
+} from '../utils/filterPresets';
 import { isDefaultAdjustments } from '../utils/imageMath';
 import { useI18n } from '../i18n/I18nContext';
 
 interface FilterPanelProps {
   disabled?: boolean;
   adjustments: FilterAdjustments;
-  onAdjustmentsChange: (next: FilterAdjustments) => void;
+  onAdjustmentsChange: (next: FilterAdjustments, coalesceKey?: string) => void;
   onResetFilters: () => void;
 }
 
@@ -45,6 +50,7 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({
 }) => {
   const { t } = useI18n();
   const modified = !isDefaultAdjustments(adjustments);
+  const activePresetId = findMatchingPresetId(adjustments);
 
   const renderSliderGroup = (sliders: SliderConfig[]) => (
     <div className={`flex flex-col gap-4 ${disabled ? 'opacity-45' : ''}`}>
@@ -81,10 +87,13 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({
                 });
               }}
               onChange={(e) =>
-                onAdjustmentsChange({
-                  ...adjustments,
-                  [ctrl.key]: Number(e.target.value),
-                })
+                onAdjustmentsChange(
+                  {
+                    ...adjustments,
+                    [ctrl.key]: Number(e.target.value),
+                  },
+                  `filter:${ctrl.key}`
+                )
               }
               className="studio-slider w-full disabled:cursor-not-allowed"
             />
@@ -96,9 +105,10 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({
 
   return (
     <div className="flex flex-col gap-6 p-5">
+      {/* One-Click Filter Presets */}
       <div>
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-sm font-semibold text-zinc-100">{t.toneTitle}</h2>
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold text-zinc-100">{t.presetsTitle}</h2>
           {disabled ? (
             <span className="text-xs text-zinc-500">{t.noPhotoShort}</span>
           ) : modified ? (
@@ -114,6 +124,41 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({
             <span className="text-[11px] text-zinc-500">{t.dblClickReset}</span>
           )}
         </div>
+
+        <div
+          role="group"
+          aria-label={t.presetsTitle}
+          className={`grid grid-cols-4 gap-1.5 ${disabled ? 'opacity-45' : ''}`}
+        >
+          {FILTER_PRESETS.map((preset) => {
+            const active = activePresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={disabled}
+                aria-pressed={active}
+                onClick={() => onAdjustmentsChange(buildPresetAdjustments(preset.id))}
+                className={`flex flex-col items-center gap-1.5 p-1.5 rounded-lg border text-[11px] transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                  active
+                    ? 'bg-amber-400/15 border-amber-400/70 text-amber-200 font-semibold'
+                    : 'bg-zinc-900/90 border-zinc-800 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{ background: preset.swatchGradient }}
+                  className="w-full h-5 rounded-sm ring-1 ring-white/15"
+                />
+                <span className="truncate w-full text-center">{t.presets[preset.id]}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="pt-5 border-t border-zinc-800/80">
+        <h2 className="text-sm font-semibold text-zinc-100 mb-4">{t.toneTitle}</h2>
         {renderSliderGroup(TONE_SLIDERS)}
       </div>
 

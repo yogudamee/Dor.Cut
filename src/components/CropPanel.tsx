@@ -1,14 +1,20 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   FlipHorizontal2,
   FlipVertical2,
+  Lock,
   RotateCcw,
   RotateCw,
+  Unlock,
 } from 'lucide-react';
 import { AspectPresetId, CropRect, TransformState } from '../types/editor';
 import { ASPECT_OPTIONS } from '../utils/filterPresets';
-import { clamp, clampCropRect, getOrientedDimensions } from '../utils/imageMath';
+import {
+  getAspectRatioValue,
+  getOrientedDimensions,
+  resizeCropRectByPixels,
+} from '../utils/imageMath';
 import { useI18n } from '../i18n/I18nContext';
 import { NumericInput } from './NumericInput';
 
@@ -22,7 +28,7 @@ interface CropPanelProps {
   draftCrop: CropRect;
   aspectPreset: AspectPresetId;
   onSelectAspect: (preset: AspectPresetId) => void;
-  onDraftCropChange: (rect: CropRect) => void;
+  onDraftCropChange: (rect: CropRect, nextAspectPreset?: AspectPresetId) => void;
   onApplyCrop: () => void;
   onResetCrop: () => void;
   onTransformChange: (next: TransformState) => void;
@@ -42,6 +48,16 @@ export const CropPanel: React.FC<CropPanelProps> = ({
   onTransformChange,
 }) => {
   const { t } = useI18n();
+  const [aspectLocked, setAspectLocked] = useState<boolean>(aspectPreset !== 'free');
+
+  useEffect(() => {
+    if (aspectPreset !== 'free') {
+      setAspectLocked(true);
+    } else {
+      setAspectLocked(false);
+    }
+  }, [aspectPreset]);
+
   const isReady = naturalWidth > 0 && naturalHeight > 0;
   const oriented = isReady
     ? getOrientedDimensions(naturalWidth, naturalHeight, transform.rotationQuadrant)
@@ -71,32 +87,39 @@ export const CropPanel: React.FC<CropPanelProps> = ({
     draftCrop.width < 0.999 ||
     draftCrop.height < 0.999;
 
+  const getLockedRatio = (): number | null => {
+    if (!aspectLocked) return null;
+    return getAspectRatioValue(aspectPreset) ?? draftPxW / Math.max(1, draftPxH);
+  };
+
   const handlePixelWidthInput = (newWidthPx: number) => {
-    if (!isReady || oriented.width <= 0) return;
-    const minW = Math.min(MIN_CROP_PX, oriented.width);
-    const clampedPx = clamp(newWidthPx, minW, oriented.width);
-    const nextWidthNorm = clampedPx / oriented.width;
-    onSelectAspect('free');
-    onDraftCropChange(
-      clampCropRect({
-        ...draftCrop,
-        width: nextWidthNorm,
-      })
+    if (!isReady || oriented.width <= 0 || oriented.height <= 0) return;
+    const lockedRatio = getLockedRatio();
+    const nextRect = resizeCropRectByPixels(
+      draftCrop,
+      oriented.width,
+      oriented.height,
+      'width',
+      newWidthPx,
+      lockedRatio,
+      MIN_CROP_PX
     );
+    onDraftCropChange(nextRect, lockedRatio ? undefined : 'free');
   };
 
   const handlePixelHeightInput = (newHeightPx: number) => {
-    if (!isReady || oriented.height <= 0) return;
-    const minH = Math.min(MIN_CROP_PX, oriented.height);
-    const clampedPx = clamp(newHeightPx, minH, oriented.height);
-    const nextHeightNorm = clampedPx / oriented.height;
-    onSelectAspect('free');
-    onDraftCropChange(
-      clampCropRect({
-        ...draftCrop,
-        height: nextHeightNorm,
-      })
+    if (!isReady || oriented.width <= 0 || oriented.height <= 0) return;
+    const lockedRatio = getLockedRatio();
+    const nextRect = resizeCropRectByPixels(
+      draftCrop,
+      oriented.width,
+      oriented.height,
+      'height',
+      newHeightPx,
+      lockedRatio,
+      MIN_CROP_PX
     );
+    onDraftCropChange(nextRect, lockedRatio ? undefined : 'free');
   };
 
   const rotateBy90 = (dir: 'ccw' | 'cw') => {
@@ -129,7 +152,10 @@ export const CropPanel: React.FC<CropPanelProps> = ({
                 key={opt.id}
                 type="button"
                 disabled={!isReady}
-                onClick={() => onSelectAspect(opt.id)}
+                onClick={() => {
+                  setAspectLocked(opt.id !== 'free');
+                  onSelectAspect(opt.id);
+                }}
                 aria-pressed={active}
                 className={`py-2 px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                   opt.id === 'free' ? 'col-span-2' : 'col-span-1'
@@ -148,7 +174,29 @@ export const CropPanel: React.FC<CropPanelProps> = ({
 
       {/* Exact Pixel Dimensions */}
       <div className="pt-5 border-t border-zinc-800/80">
-        <h2 className="text-sm font-semibold text-zinc-100 mb-3">{t.sizeTitle}</h2>
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold text-zinc-100">{t.sizeTitle}</h2>
+          <button
+            type="button"
+            disabled={!isReady}
+            aria-pressed={aspectLocked}
+            aria-label={aspectLocked ? t.unlockAspectAria : t.lockAspectAria}
+            title={aspectLocked ? t.unlockAspectAria : t.lockAspectAria}
+            onClick={() => setAspectLocked((v) => !v)}
+            className={`inline-flex items-center justify-center w-7 h-7 rounded-md border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              aspectLocked
+                ? 'bg-amber-400/15 border-amber-400/50 text-amber-300'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
+            }`}
+          >
+            {aspectLocked ? (
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
         <div className="grid grid-cols-2 gap-3">
           <label className="block">
             <span className="block text-xs text-zinc-400 mb-1.5">{t.widthLabel}</span>
@@ -286,8 +334,8 @@ export const CropPanel: React.FC<CropPanelProps> = ({
           id="straighten-slider"
           type="range"
           disabled={!isReady}
-          min={-25}
-          max={25}
+          min={-30}
+          max={30}
           step={0.5}
           value={transform.straightenDeg}
           onChange={(e) =>

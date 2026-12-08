@@ -14,6 +14,16 @@ export enum ExportFormat {
 
 export type AspectPresetId = 'free' | '1:1' | '4:3' | '3:2' | '16:9' | '9:16' | '3:4';
 
+export type FilterPresetId =
+  | 'none'
+  | 'vivid'
+  | 'cinematic'
+  | 'warmFilm'
+  | 'fresh'
+  | 'mono'
+  | 'noir'
+  | 'vintage';
+
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 /**
@@ -45,6 +55,14 @@ export interface FilterAdjustments {
   blur: number; // 0 to 10, default 0
   vignette: number; // 0 to 100, default 0
   sharpen: number; // 0 to 100, default 0
+}
+
+export interface EditSnapshot {
+  transform: TransformState;
+  aspectPreset: AspectPresetId;
+  committedCrop: CropRect;
+  draftCrop: CropRect;
+  adjustments: FilterAdjustments;
 }
 
 export interface ExportSettings {

@@ -3,6 +3,7 @@ import {
   AspectPresetId,
   CompressionResult,
   CropRect,
+  EditSnapshot,
   ExportFormat,
   ExportSettings,
   FilterAdjustments,
@@ -14,16 +15,25 @@ import {
   DEFAULT_TRANSFORM,
   FULL_CROP_RECT,
   createAspectCropRect,
+  flipCropRect,
   formatBytes,
   getOrientedDimensions,
+  rotateAspectPreset,
+  rotateCropRect,
 } from './utils/imageMath';
+import {
+  HistoryState,
+  areEditSnapshotsEqual,
+  canRedo,
+  canUndo,
+  createHistory,
+  pushHistory,
+  redoHistory,
+  undoHistory,
+} from './utils/history';
 import { EXPORT_FORMATS } from './utils/filterPresets';
 import { generateCompressedOutput } from './utils/canvasProcessor';
-import {
-  LoadedPdfSession,
-  loadPdfFromFile,
-  renderPdfPageToImageFile,
-} from './utils/pdfConverter';
+import type { LoadedPdfSession } from './utils/pdfConverter';
 import { isPdfFile } from './utils/pdfUtils';
 import {
   DEFAULT_PREFERENCES,
@@ -40,6 +50,16 @@ import { CropPanel } from './components/CropPanel';
 import { FilterPanel } from './components/FilterPanel';
 import { CompressExportPanel } from './components/CompressExportPanel';
 
+function createDefaultSnapshot(): EditSnapshot {
+  return {
+    transform: { ...DEFAULT_TRANSFORM },
+    aspectPreset: 'free',
+    committedCrop: { ...FULL_CROP_RECT },
+    draftCrop: { ...FULL_CROP_RECT },
+    adjustments: { ...DEFAULT_ADJUSTMENTS },
+  };
+}
+
 function buildInitialExportSettings(prefs: StudioPreferences): ExportSettings {
   return {
     format: prefs.defaultFormat,
@@ -51,6 +71,17 @@ function buildInitialExportSettings(prefs: StudioPreferences): ExportSettings {
     targetSizeKb: 200,
     backgroundFill: '#ffffff',
   };
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
 }
 
 export default function App() {
@@ -74,12 +105,11 @@ export default function App() {
   const [pdfTotalPages, setPdfTotalPages] = useState<number>(0);
 
   const [zoom, setZoom] = useState<number>(1);
-  const [transform, setTransform] = useState<TransformState>({ ...DEFAULT_TRANSFORM });
-  const [aspectPreset, setAspectPreset] = useState<AspectPresetId>('free');
-  const [committedCrop, setCommittedCrop] = useState<CropRect>({ ...FULL_CROP_RECT });
-  const [draftCrop, setDraftCrop] = useState<CropRect>({ ...FULL_CROP_RECT });
+  const [history, setHistory] = useState<HistoryState<EditSnapshot>>(() =>
+    createHistory(createDefaultSnapshot())
+  );
 
-  const [adjustments, setAdjustments] = useState<FilterAdjustments>({ ...DEFAULT_ADJUSTMENTS });
+  const { transform, aspectPreset, committedCrop, draftCrop, adjustments } = history.present;
 
   const [exportSettings, setExportSettings] = useState<ExportSettings>(() =>
     buildInitialExportSettings(loadPreferences())
@@ -89,11 +119,56 @@ export default function App() {
   const [showCompressedPreview, setShowCompressedPreview] = useState<boolean>(false);
   const [lastExportMessage, setLastExportMessage] = useState<string | null>(null);
 
+  const updateEdit = useCallback(
+    (updater: (prev: EditSnapshot) => EditSnapshot, coalesceKey?: string) => {
+      setHistory((prev) =>
+        pushHistory(prev, updater(prev.present), {
+          isEqual: areEditSnapshotsEqual,
+          coalesceKey,
+        })
+      );
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    setHistory((prev) => undoHistory(prev));
+    setLastExportMessage(null);
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setHistory((prev) => redoHistory(prev));
+    setLastExportMessage(null);
+  }, []);
+
   // Persist preferences and sync document language attribute
   useEffect(() => {
     savePreferences(preferences);
     document.documentElement.lang = preferences.locale;
   }, [preferences]);
+
+  // Global Undo / Redo keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!sourceImg || isEditableElement(e.target)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      } else if (key === 'y' && !e.shiftKey) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sourceImg, handleUndo, handleRedo]);
 
   const handleUpdatePreferences = useCallback((patch: Partial<StudioPreferences>) => {
     setPreferences((prev) => {
@@ -130,17 +205,28 @@ export default function App() {
     setPdfTotalPages(0);
   }, []);
 
-  const resetEditsForNewImage = useCallback(() => {
-    setTransform({ ...DEFAULT_TRANSFORM });
-    setAspectPreset('free');
-    setCommittedCrop({ ...FULL_CROP_RECT });
-    setDraftCrop({ ...FULL_CROP_RECT });
-    setAdjustments({ ...DEFAULT_ADJUSTMENTS });
+  const clearCompressionPreview = useCallback(() => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setCompressionResult(null);
+    setIsEncoding(false);
+  }, []);
+
+  const resetHistoryForNewImage = useCallback(() => {
+    setHistory(createHistory(createDefaultSnapshot()));
     setShowCompressedPreview(false);
     setLastExportMessage(null);
     setLoadError(null);
     setClipboardHint(null);
   }, []);
+
+  const handleResetAll = useCallback(() => {
+    updateEdit(() => createDefaultSnapshot());
+    setShowCompressedPreview(false);
+    setLastExportMessage(null);
+  }, [updateEdit]);
 
   const loadDecodedImageFile = useCallback(
     (file: File) => {
@@ -152,7 +238,8 @@ export default function App() {
 
       const img = new Image();
       img.onload = () => {
-        resetEditsForNewImage();
+        clearCompressionPreview();
+        resetHistoryForNewImage();
         setSourceImg(img);
         setFileName(file.name || 'clipboard-photo.png');
         setOriginalBytes(file.size);
@@ -162,10 +249,10 @@ export default function App() {
       };
       img.src = nextUrl;
     },
-    [preferences.locale, resetEditsForNewImage]
+    [clearCompressionPreview, preferences.locale, resetHistoryForNewImage]
   );
 
-  // Switch active page when a multi-page PDF was auto-converted
+  // Switch active page when a multi-page PDF was auto-converted (lazy-loads pdf.js)
   const handleSelectPdfPage = useCallback(
     async (pageNumber: number) => {
       const session = pdfSessionRef.current;
@@ -177,6 +264,7 @@ export default function App() {
       setLoadError(null);
 
       try {
+        const { renderPdfPageToImageFile } = await import('./utils/pdfConverter');
         const renderedFile = await renderPdfPageToImageFile(session, pageNumber, 2);
         if (pdfOpTokenRef.current !== token) return;
         setPdfPage(pageNumber);
@@ -205,6 +293,7 @@ export default function App() {
         setLoadError(null);
 
         try {
+          const { loadPdfFromFile, renderPdfPageToImageFile } = await import('./utils/pdfConverter');
           const session = await loadPdfFromFile(file);
           if (pdfOpTokenRef.current !== token) {
             void session.destroy();
@@ -246,16 +335,12 @@ export default function App() {
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
-    if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current);
-      previewUrlRef.current = null;
-    }
+    clearCompressionPreview();
     setSourceImg(null);
     setFileName('');
     setOriginalBytes(0);
-    setCompressionResult(null);
-    resetEditsForNewImage();
-  }, [clearPdfSession, resetEditsForNewImage]);
+    resetHistoryForNewImage();
+  }, [clearCompressionPreview, clearPdfSession, resetHistoryForNewImage]);
 
   const handlePasteFromClipboard = useCallback(async () => {
     setClipboardHint(null);
@@ -313,60 +398,162 @@ export default function App() {
   // Handle tab switching (auto-commit pending draft crop when leaving Crop tab)
   const handleSelectTab = (nextTab: WorkspaceTab) => {
     if (activeTab === WorkspaceTab.Crop && nextTab !== WorkspaceTab.Crop) {
-      setCommittedCrop({ ...draftCrop });
+      updateEdit((prev) => ({
+        ...prev,
+        committedCrop: { ...prev.draftCrop },
+      }));
+    }
+    if (activeTab === WorkspaceTab.Compress && nextTab !== WorkspaceTab.Compress) {
+      setShowCompressedPreview(false);
     }
     setActiveTab(nextTab);
   };
 
   // Aspect preset selection updates draftCrop immediately
-  const handleSelectAspect = (preset: AspectPresetId) => {
-    setAspectPreset(preset);
-    if (!sourceImg) return;
-    if (preset === 'free') return;
+  const handleSelectAspect = useCallback(
+    (preset: AspectPresetId) => {
+      if (!sourceImg) {
+        updateEdit((prev) => ({ ...prev, aspectPreset: preset }));
+        return;
+      }
+      if (preset === 'free') {
+        updateEdit((prev) => ({ ...prev, aspectPreset: 'free' }));
+        return;
+      }
 
-    const nw = sourceImg.naturalWidth || sourceImg.width;
-    const nh = sourceImg.naturalHeight || sourceImg.height;
-    const oriented = getOrientedDimensions(nw, nh, transform.rotationQuadrant);
-    const nextRect = createAspectCropRect(preset, oriented.width, oriented.height, draftCrop);
-    setDraftCrop(nextRect);
-  };
+      const nw = sourceImg.naturalWidth || sourceImg.width;
+      const nh = sourceImg.naturalHeight || sourceImg.height;
+      updateEdit((prev) => {
+        const oriented = getOrientedDimensions(nw, nh, prev.transform.rotationQuadrant);
+        const nextRect = createAspectCropRect(preset, oriented.width, oriented.height, prev.draftCrop);
+        return {
+          ...prev,
+          aspectPreset: preset,
+          draftCrop: nextRect,
+        };
+      });
+    },
+    [sourceImg, updateEdit]
+  );
 
-  const handleApplyCrop = () => {
-    setCommittedCrop({ ...draftCrop });
+  const handleDraftCropChange = useCallback(
+    (nextRect: CropRect, options?: { aspectPreset?: AspectPresetId; coalesceKey?: string }) => {
+      updateEdit(
+        (prev) => ({
+          ...prev,
+          ...(options?.aspectPreset !== undefined ? { aspectPreset: options.aspectPreset } : {}),
+          draftCrop: nextRect,
+        }),
+        options?.coalesceKey
+      );
+    },
+    [updateEdit]
+  );
+
+  const handleApplyCrop = useCallback(() => {
+    updateEdit((prev) => ({
+      ...prev,
+      committedCrop: { ...prev.draftCrop },
+    }));
     setLastExportMessage(null);
-  };
+  }, [updateEdit]);
 
-  const handleResetCrop = () => {
-    setAspectPreset('free');
-    setDraftCrop({ ...FULL_CROP_RECT });
-    setCommittedCrop({ ...FULL_CROP_RECT });
+  const handleResetCrop = useCallback(() => {
+    updateEdit((prev) => ({
+      ...prev,
+      aspectPreset: 'free',
+      draftCrop: { ...FULL_CROP_RECT },
+      committedCrop: { ...FULL_CROP_RECT },
+    }));
     setLastExportMessage(null);
-  };
+  }, [updateEdit]);
 
-  // Debounced background compression & multi-format size calculation
+  const handleTransformChange = useCallback(
+    (nextTransform: TransformState) => {
+      const isDiscreteStep =
+        nextTransform.rotationQuadrant !== transform.rotationQuadrant ||
+        nextTransform.flipX !== transform.flipX ||
+        nextTransform.flipY !== transform.flipY;
+
+      updateEdit(
+        (prev) => {
+          let nextDraft = prev.draftCrop;
+          let nextCommitted = prev.committedCrop;
+          let nextAspect = prev.aspectPreset;
+
+          if (nextTransform.rotationQuadrant !== prev.transform.rotationQuadrant) {
+            const diff = (nextTransform.rotationQuadrant - prev.transform.rotationQuadrant + 360) % 360;
+            const dir = diff === 90 ? 'cw' : 'ccw';
+            nextDraft = rotateCropRect(nextDraft, dir);
+            nextCommitted = rotateCropRect(nextCommitted, dir);
+            nextAspect = rotateAspectPreset(nextAspect);
+          }
+
+          if (nextTransform.flipX !== prev.transform.flipX) {
+            nextDraft = flipCropRect(nextDraft, 'x');
+            nextCommitted = flipCropRect(nextCommitted, 'x');
+          }
+
+          if (nextTransform.flipY !== prev.transform.flipY) {
+            nextDraft = flipCropRect(nextDraft, 'y');
+            nextCommitted = flipCropRect(nextCommitted, 'y');
+          }
+
+          return {
+            ...prev,
+            transform: nextTransform,
+            draftCrop: nextDraft,
+            committedCrop: nextCommitted,
+            aspectPreset: nextAspect,
+          };
+        },
+        isDiscreteStep ? undefined : 'transform:straighten'
+      );
+    },
+    [transform.flipX, transform.flipY, transform.rotationQuadrant, updateEdit]
+  );
+
+  const handleAdjustmentsChange = useCallback(
+    (nextAdjustments: FilterAdjustments, coalesceKey?: string) => {
+      updateEdit(
+        (prev) => ({
+          ...prev,
+          adjustments: nextAdjustments,
+        }),
+        coalesceKey
+      );
+    },
+    [updateEdit]
+  );
+
+  const handleResetFilters = useCallback(() => {
+    updateEdit((prev) => ({
+      ...prev,
+      adjustments: { ...DEFAULT_ADJUSTMENTS },
+    }));
+  }, [updateEdit]);
+
+  // On-demand compression ONLY when Export/Compress tab is active, with AbortController
   useEffect(() => {
-    if (!sourceImg) {
-      setCompressionResult(null);
-      setIsEncoding(false);
+    if (!sourceImg || activeTab !== WorkspaceTab.Compress) {
+      clearCompressionPreview();
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setIsEncoding(true);
-
-    const activeCropForExport =
-      activeTab === WorkspaceTab.Crop ? draftCrop : committedCrop;
 
     const timer = window.setTimeout(async () => {
       try {
         const result = await generateCompressedOutput(
           sourceImg,
           transform,
-          activeCropForExport,
+          committedCrop,
           adjustments,
-          exportSettings
+          exportSettings,
+          controller.signal
         );
-        if (cancelled) {
+        if (controller.signal.aborted) {
           URL.revokeObjectURL(result.previewUrl);
           return;
         }
@@ -375,29 +562,29 @@ export default function App() {
         }
         previewUrlRef.current = result.previewUrl;
         setCompressionResult(result);
-      } catch {
-        if (!cancelled) {
+      } catch (err) {
+        if (!controller.signal.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
           setCompressionResult(null);
         }
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setIsEncoding(false);
         }
       }
-    }, 160);
+    }, 100);
 
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [
     sourceImg,
+    activeTab,
     transform,
     committedCrop,
-    draftCrop,
-    activeTab,
     adjustments,
     exportSettings,
+    clearCompressionPreview,
   ]);
 
   const handleDownload = () => {
@@ -486,12 +673,18 @@ export default function App() {
             onSelectPage={(p) => void handleSelectPdfPage(p)}
             zoom={zoom}
             onZoomChange={setZoom}
-            onDraftCropChange={setDraftCrop}
+            onDraftCropChange={(rect) =>
+              handleDraftCropChange(rect, { coalesceKey: 'crop:drag' })
+            }
             onDropFile={(f) => void loadLocalFile(f)}
             onTriggerUpload={() => fileInputRef.current?.click()}
             onPasteFromClipboard={() => void handlePasteFromClipboard()}
             onClearImage={handleClearImage}
-            onResetAll={resetEditsForNewImage}
+            onResetAll={handleResetAll}
+            canUndo={canUndo(history)}
+            canRedo={canRedo(history)}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
           />
 
           {/* Right Studio Inspector Sidebar */}
@@ -508,18 +701,15 @@ export default function App() {
                 draftCrop={draftCrop}
                 aspectPreset={aspectPreset}
                 onSelectAspect={handleSelectAspect}
-                onDraftCropChange={setDraftCrop}
+                onDraftCropChange={(rect, nextPreset) =>
+                  handleDraftCropChange(rect, {
+                    aspectPreset: nextPreset,
+                    coalesceKey: 'crop:size',
+                  })
+                }
                 onApplyCrop={handleApplyCrop}
                 onResetCrop={handleResetCrop}
-                onTransformChange={(nextTransform) => {
-                  // Reset aspect crop safely if 90-deg quadrant flipped dimensions while cropped
-                  if (nextTransform.rotationQuadrant !== transform.rotationQuadrant) {
-                    setDraftCrop({ ...FULL_CROP_RECT });
-                    setCommittedCrop({ ...FULL_CROP_RECT });
-                    setAspectPreset('free');
-                  }
-                  setTransform(nextTransform);
-                }}
+                onTransformChange={handleTransformChange}
               />
             )}
 
@@ -527,8 +717,8 @@ export default function App() {
               <FilterPanel
                 disabled={!sourceImg}
                 adjustments={adjustments}
-                onAdjustmentsChange={setAdjustments}
-                onResetFilters={() => setAdjustments({ ...DEFAULT_ADJUSTMENTS })}
+                onAdjustmentsChange={handleAdjustmentsChange}
+                onResetFilters={handleResetFilters}
               />
             )}
 

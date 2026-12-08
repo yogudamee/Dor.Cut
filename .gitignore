@@ -2,7 +2,13 @@ node_modules/
 build/
 dist/
 coverage/
+.vite/
+.cache/
+*.tsbuildinfo
+.aistudio/
+metadata.json
+bun.lock
 .DS_Store
+Thumbs.db
 *.log
 .env*
-!.env.example
