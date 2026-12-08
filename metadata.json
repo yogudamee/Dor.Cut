@@ -1,0 +1,6 @@
+{
+  "name": "光影工坊 · 图像裁剪滤镜与无损压缩软件",
+  "description": "专业级在线图像工作台，支持自由与比例裁剪、无级缩放平移、实时滤镜调色对比、智能体积压缩及 JPEG/WebP/PNG/AVIF/BMP 多格式导出。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
